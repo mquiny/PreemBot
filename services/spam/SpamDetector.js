@@ -14,6 +14,8 @@ const imageSpam = require('./rules/imageSpam');
 const newAccountRule = require('./rules/newAccount');
 const channelCarpetBomb = require('./rules/channelCarpetBomb');
 const suspiciousPatterns = require('./rules/suspiciousPatterns');
+const scamIntent = require('./rules/scamIntent');
+const duplicateContent = require('./rules/duplicateContent');
 
 const CONTENT_PREVIEW_LENGTH = 100;
 const DEBUG_TRIGGER_DESCRIPTIONS = {
@@ -124,7 +126,7 @@ class SpamDetector {
 
   cleanupOldActivity() {
     const now = Date.now();
-    const maxAge = 5 * 60 * 1000;
+    const maxAge = 10 * 60 * 1000;
 
     for (const [key, activity] of this.userActivity.entries()) {
       activity.messages = activity.messages.filter(msg => now - msg.timestamp < maxAge);
@@ -222,7 +224,9 @@ class SpamDetector {
       imageSpam(message, activity, cfg.imageSpam),
       newAccountRule(member, cfg.newAccountMonitoring, triggeredRules),
       channelCarpetBomb(message, activity, cfg.channelCarpetBomb),
-      suspiciousPatterns(message, cfg.suspiciousPatterns, activityStats)
+      suspiciousPatterns(message, cfg.suspiciousPatterns, activityStats),
+      scamIntent(message, cfg.scamIntent, activityStats),
+      duplicateContent(message, activity, cfg.duplicateContent, activityStats)
     ];
 
     const ruleResults = [...syncRuleResults];

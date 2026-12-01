@@ -33,6 +33,25 @@ const RULE_DEFAULTS = {
     requiresOtherTrigger: true,
     timeoutSeconds: 43200
   },
+  scamIntent: {
+    enabled: false,
+    minCategories: 2,
+    warningScore: 3,
+    highScore: 4,
+    criticalScore: 7,
+    lowHistoryMessages: 3,
+    minMessagesExempt: 50,
+    excludeChannels: []
+  },
+  duplicateContent: {
+    enabled: false,
+    minLength: 25,
+    minChannels: 2,
+    timeWindowSeconds: 600,
+    similarity: 0.85,
+    minMessagesExempt: 50,
+    severity: 'high'
+  },
   dormantUserSpam: {
     enabled: false,
     minServerAgeDays: 1,

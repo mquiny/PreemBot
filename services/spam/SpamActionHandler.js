@@ -156,6 +156,17 @@ class SpamActionHandler {
 
     const alertMessage = await this.sendOrUpdateAlert(userId, embed, guildId);
 
+    // Remember which messages are still live so a staff "Confirm"/"Ban" on a
+    // low-confidence alert can clean them up (nothing was auto-deleted yet).
+    const trackedAlert = this.activeAlerts.get(alertKey);
+    if (trackedAlert) {
+      const known = new Map((trackedAlert.pendingEvidence || []).map(ev => [ev.messageId, ev]));
+      for (const ev of evidence || []) {
+        if (ev.channelId && ev.messageId) known.set(ev.messageId, ev);
+      }
+      trackedAlert.pendingEvidence = [...known.values()];
+    }
+
     if (confidenceLevel === 'high') {
       const actionsTaken = await this.applyAutomaticAction(
         userId,
@@ -164,6 +175,10 @@ class SpamActionHandler {
         evidence,
         guildId
       );
+
+      // High confidence deleted everything tracked so far.
+      const afterAuto = this.activeAlerts.get(alertKey);
+      if (afterAuto) afterAuto.pendingEvidence = [];
 
       const updatedFields = this.buildFields(detection, actionsTaken);
       const updatedEmbed = buildSpamAlertEmbed({
@@ -421,6 +436,15 @@ async sendOrUpdateAlert(userId, embed, guildId) {
     return actionsTaken;
   }
 
+  /** Delete messages an alert still tracks as live (low-confidence alerts that a mod then confirms). */
+  async deletePendingEvidence(guild, alert) {
+    const pending = alert?.pendingEvidence || [];
+    if (pending.length === 0) return 0;
+    const deleted = await this.deleteSpamMessages(guild, pending);
+    alert.pendingEvidence = [];
+    return deleted;
+  }
+
   async deleteSpamMessages(guild, evidence) {
     if (!evidence || evidence.length === 0) return 0;
 
@@ -548,19 +572,26 @@ async sendOrUpdateAlert(userId, embed, guildId) {
       let actionDescription = '';
 
       switch (actionType) {
-        case 'spam_confirm':
-          actionDescription = 'Confirmed as spam — timeout kept';
+        case 'spam_confirm': {
+          const removed = await this.deletePendingEvidence(interaction.guild, alert);
+          actionDescription = removed > 0
+            ? `Confirmed as spam — deleted ${removed} remaining message${removed !== 1 ? 's' : ''}`
+            : 'Confirmed as spam — timeout kept';
           break;
+        }
 
         case 'spam_falsePositive':
           if (member) await modActions.removeTimeout(member, 'Marked as false positive');
           actionDescription = 'Marked as false positive — timeout removed';
           break;
 
-        case 'spam_banUser':
+        case 'spam_banUser': {
+          // Clean up first -- once banned, nothing else ties the user to these posts.
+          await this.deletePendingEvidence(interaction.guild, alert);
           await modActions.banUser(interaction.guild, userId, 'Spam — moderator action');
           actionDescription = 'User banned by moderator';
           break;
+        }
 
         case 'spam_adjustTimeout':
           return interaction.reply({
