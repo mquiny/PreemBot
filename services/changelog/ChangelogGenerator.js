@@ -5,6 +5,7 @@ const logger = require('../../utils/logger');
 const GameVersionManager = require('../../utils/GameVersionManager');
 const guildConfigManager = require('../../config/guildConfigManager');
 const siteChangelogDispatcher = require('../../utils/siteChangelogDispatcher');
+const { alertRemovedFeaturedMods } = require('../../utils/featuredModAlert');
 
 // Templates
 const NCRTemplate = require('./templates/NCRTemplate');
@@ -79,6 +80,7 @@ class ChangelogGenerator {
       if (slug) {
         const sitePayload = this.buildSiteChangelogPayload(revisionInfo, revisionData, groupConfig, guildId);
         await siteChangelogDispatcher.dispatchChangelogToSite(sitePayload, slug);
+        await alertRemovedFeaturedMods(client, slug, sitePayload.version, revisionData.diffs.removed);
       }
     } catch (error) {
       logger.error(`[CHANGELOG] Error generating changelog for guild ${guildId}:`, error);
