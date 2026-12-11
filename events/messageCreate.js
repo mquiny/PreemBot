@@ -42,9 +42,10 @@ module.exports = {
 
         const spamActionHandler = SpamActionHandler.getInstance(client);
 
-        // ⭐ Autoresponder (mods only)
+        // ⭐ Autoresponder (staff, unless one is opened up to more people)
         try {
-          if (!message.author.bot && PermissionChecker.hasModRole(message.member)) {
+          if (!message.author.bot && message.member) {
+            const isStaff = PermissionChecker.hasModRole(message.member);
             const responses = loadResponses(message.guild?.id);
             for (const entry of responses) {
               const msgContent = message.content.toLowerCase();
@@ -60,8 +61,20 @@ module.exports = {
                 allowedChannels.length === 0 ||
                 allowedChannels.includes(message.channelId);
 
-              if (isMatch && channelAllowed) {
-                await message.channel.send({ content: entry.response });
+              // audience: 'everyone', or 'roles' with allowedRoleIds. Anything
+              // else means staff only. Staff can always use all of them.
+              const mayUse =
+                isStaff ||
+                entry.audience === 'everyone' ||
+                (entry.audience === 'roles' &&
+                  (entry.allowedRoleIds || []).some(id => message.member.roles.cache.has(id)));
+
+              if (isMatch && channelAllowed && mayUse) {
+                // Members mustn't be able to make the bot ping people.
+                await message.channel.send({
+                  content: entry.response,
+                  ...(isStaff ? {} : { allowedMentions: { parse: [] } })
+                });
                 break;
               }
             }

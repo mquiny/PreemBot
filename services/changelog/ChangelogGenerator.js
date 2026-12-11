@@ -12,6 +12,7 @@ const NCRTemplate = require('./templates/NCRTemplate');
 const E33Template = require('./templates/E33Template');
 const Sub2Template = require('./templates/Sub2Template');
 const CPETemplate = require('./templates/CPETemplate');
+const customHeader = require('./customTemplate');
 
 class ChangelogGenerator {
   constructor() {
@@ -53,7 +54,9 @@ class ChangelogGenerator {
       };
 
       // Header embeds
-      const headerEmbeds = await template.generateHeaderEmbeds(revisionInfo);
+      // Wording saved in the Admin Panel wins over the template's own.
+      const headerEmbeds = customHeader(guildId, groupConfig.template, revisionInfo, template)
+        || await template.generateHeaderEmbeds(revisionInfo);
       if (headerEmbeds && headerEmbeds.length > 0) {
         await channel.send({ embeds: headerEmbeds });
       }

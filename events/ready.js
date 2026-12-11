@@ -163,7 +163,16 @@ module.exports = {
         if (!reportChannelId) continue; // not opted in for this guild
 
         const guildConfig = guildConfigManager.loadGuildConfig(guild.id);
-        for (const collection of guildConfig.collections || []) {
+        const checked = (guildConfig.collections || []).filter(c => c.healthCheck !== false);
+
+        // Take down the reports of collections that have had their health
+        // check switched off, or are no longer tracked.
+        if (guildConfig.collections?.length) {
+          await collectionHealthService.removeOtherReports(client, guild.id, checked.map(c => c.slug))
+            .catch(err => logger.warn(`[COLLECTION_HEALTH] Could not remove old reports in guild ${guild.id}: ${err.message}`));
+        }
+
+        for (const collection of checked) {
           try {
             let modFiles = [];
             if (!collectionHealthService.hasActiveSweep(guild.id, collection.slug)) {

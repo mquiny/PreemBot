@@ -142,7 +142,7 @@ class RevisionMonitor {
       // otherwise it silently sits on now-stale results for up to a day
       // until the fresh sweep finishes, giving no sign the bot actually
       // noticed the revision change.
-      const healthChannelId = getGuildChannelId(guildId, 'collectionHealth');
+      const healthChannelId = collection.healthCheck === false ? null : getGuildChannelId(guildId, 'collectionHealth');
       await collectionHealthService.postSweepRestartedNotice(client, guildId, slug, display, healthChannelId).catch((err) => {
         logger.warn(`[REVISION_MONITOR] Failed to post sweep-restarted notice for ${display} in guild ${guildId}: ${err.message}`);
       });

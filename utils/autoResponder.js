@@ -88,7 +88,8 @@ function upsertResponse(guildId, trigger, response, wildcard, allowedChannelIds 
   const store = readStore();
   const responses = ensureGuildResponses(store, guildId, { migrateLegacy: true });
   const index = responses.findIndex(r => r.trigger.toLowerCase() === trigger.toLowerCase());
-  const record = { trigger, response, wildcard, allowedChannelIds: allowedChannelIds ?? [] };
+  // Keep who-can-use-it settings made in the Admin Panel.
+  const record = { ...(index !== -1 ? responses[index] : {}), trigger, response, wildcard, allowedChannelIds: allowedChannelIds ?? [] };
   if (index !== -1) {
     responses[index] = record;
   } else {

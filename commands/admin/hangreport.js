@@ -1,10 +1,12 @@
-const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { PermissionChecker } = require('../../utils/permissions');
 const runtimeMonitor = require('../../utils/runtimeMonitor'); // adjust path if needed
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('diagnostics')
     .setDescription('Diagnostics tools')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addSubcommand(sub =>
       sub
         .setName('hang-report')
@@ -12,6 +14,11 @@ module.exports = {
     ),
 
   async execute(interaction) {
+    // Each run writes a file to disk, so it is not for everyone.
+    if (!PermissionChecker.isAdmin(interaction.member)) {
+      return interaction.reply({ content: '❌ You do not have permission to use this command.', flags: MessageFlags.Ephemeral });
+    }
+
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     try {

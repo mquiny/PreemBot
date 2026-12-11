@@ -569,7 +569,35 @@ async function postSweepRestartedNotice(client, guildId, slug, collectionDisplay
   }
 }
 
+// Deletes the report messages and progress of every collection not listed.
+async function removeOtherReports(client, guildId, keepSlugs) {
+  const state = loadState();
+  const slugs = new Set([
+    ...Object.keys(state.__reports?.[guildId] || {}),
+    ...Object.keys(state.__overflow?.[guildId] || {})
+  ]);
+
+  for (const slug of slugs) {
+    if (keepSlugs.includes(slug)) continue;
+
+    for (const ref of [getReportRef(guildId, slug), getOverflowRef(guildId, slug)]) {
+      if (!ref?.messageId) continue;
+      const channel = await client.channels.fetch(ref.channelId).catch(() => null);
+      const msg = channel ? await channel.messages.fetch(ref.messageId).catch(() => null) : null;
+      if (msg) await msg.delete().catch(() => {});
+    }
+
+    const latest = loadState();
+    delete latest[guildId]?.[slug];
+    delete latest.__reports?.[guildId]?.[slug];
+    delete latest.__overflow?.[guildId]?.[slug];
+    saveState(latest);
+    logger.info(`[COLLECTION_HEALTH] Removed the health report for ${slug} in guild ${guildId}`);
+  }
+}
+
 module.exports = {
+  removeOtherReports,
   runBatch,
   resetSweep,
   buildHealthReportEmbed,
