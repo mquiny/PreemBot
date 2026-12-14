@@ -26,6 +26,10 @@ const SIGNALS = [
     label: 'Advertises paid services / commissions',
     weight: 2,
     patterns: [
+      // Self-introduction as a creator for hire: "I'm a freelance digital artist"
+      /\bi(?:'m| am)\s+(?:also\s+|currently\s+)?(?:(?:a|an)\s+(?:[\w-]+\s+){0,2}?)?(?:freelance(?:r)?|freelancing|commission[- ]based)\b/i,
+      /\bi(?:'m| am)\s+(?:a|an)\s+(?:professional\s+)(?:[\w-]+\s+){0,2}?(?:artist|designer|illustrator|animator|modell?er)\b/i,
+      /\bi\s+(?:also\s+)?(?:do|offer|take)\s+(?:(?!not\b|n't\b)[\w-]+\s+){0,2}?commissions?\b/i,
       /\b(?:open|available|taking|accepting)\s+(?:for|to)?\s*(?:new\s+)?(?:commissions?|requests?|hire|work|projects?|clients?)\b/i,
       /\bcommissions?\s+(?:are\s+)?(?:open|available)\b/i,
       /\bfor hire\b/i,
@@ -96,7 +100,8 @@ const SIGNALS = [
  * @returns {{score:number, categories:Array<{key:string,label:string,weight:number,match:string}>}}
  */
 function analyzeScamSignals(content) {
-  const text = String(content || '');
+  // Phones type curly apostrophes, which the patterns below don't match.
+  const text = String(content || '').replace(/[\u2018\u2019]/g, "'");
   if (!text.trim()) return { score: 0, categories: [] };
 
   const categories = [];

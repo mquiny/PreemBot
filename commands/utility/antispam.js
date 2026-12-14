@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const spamDetector = require('../../services/spam/SpamDetector');
 const SpamActionHandler = require('../../services/spam/SpamActionHandler');
+const spamStore = require('../../services/spam/spamStore');
 const logger = require('../../utils/logger');
 
 module.exports = {
@@ -79,6 +80,16 @@ module.exports = {
       subcommand
         .setName('debug-reset-all')
         .setDescription('Reset all cached anti-spam state')
+    )
+
+    // OFFENCE HISTORY
+    .addSubcommand(subcommand =>
+      subcommand
+        .setName('record-kick')
+        .setDescription('Record an earlier spam kick, so their next alert offers a ban')
+        .addUserOption(option =>
+          option.setName('user').setDescription('User who was kicked').setRequired(true)
+        )
     )
 
     // SET ALERT CHANNEL
@@ -184,6 +195,7 @@ module.exports = {
         case 'debug-clear-user': return this.clearDebugUser(interaction);
         case 'debug-reset-user': return this.resetDebugUser(interaction);
         case 'debug-reset-all': return this.resetDebugAll(interaction);
+        case 'record-kick': return this.recordKick(interaction);
         case 'set-alert-channel': return this.setAlertChannel(interaction);
         case 'set-protected-channel': return this.setProtectedChannel(interaction);
 
@@ -524,6 +536,16 @@ module.exports = {
 
     await interaction.reply({
       content: `New Account threshold set to **${days} days**. Rule enabled.`,
+      flags: MessageFlags.Ephemeral
+    });
+  },
+
+  async recordKick(interaction) {
+    const user = interaction.options.getUser('user');
+    spamStore.addHistory(interaction.guildId, user.id, 'kick', interaction.user.id);
+
+    await interaction.reply({
+      content: `Recorded a spam kick for ${user.tag}. Their next alert will offer a ban.`,
       flags: MessageFlags.Ephemeral
     });
   },

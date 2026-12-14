@@ -4,7 +4,8 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  MessageFlags
+  MessageFlags,
+  PermissionFlagsBits
 } = require('discord.js');
 
 const {
@@ -15,12 +16,33 @@ const {
 
 const modActions = require('../../utils/modActions');
 const logger = require('../../utils/logger');
+const { PermissionChecker } = require('../../utils/permissions');
+const moderationService = require('../ModerationService');
+const spamStore = require('./spamStore');
 
 // IMPORTANT: use live config from SpamDetector (auto‑reloads)
 const spamDetector = require('./SpamDetector');
 
 /** Emoji severity icons for triggered rule lines */
 const SEVERITY_ICON = { critical: '🔴', high: '⚠️', warning: '🟡' };
+
+const WARNING_REASON = 'Spam / unsolicited advertising (confirmed by staff)';
+
+/** Discord rejects the whole embed if a field value goes over 1024 characters. */
+function clampField(text) {
+  return text.length > 1024 ? `${text.slice(0, 1021)}...` : text;
+}
+
+function isModerator(member) {
+  return Boolean(member) && (
+    PermissionChecker.hasModRole(member) ||
+    member.permissions.has(PermissionFlagsBits.ModerateMembers)
+  );
+}
+
+function isTimedOut(member) {
+  return (member?.communicationDisabledUntilTimestamp || 0) > Date.now();
+}
 
 async function withTimeout(promise, timeoutMs, operationLabel = 'operation') {
   let timeoutId;
@@ -99,9 +121,10 @@ class SpamActionHandler {
   constructor(client) {
     this.client = client;
 
-    // Per-guild per-user alert state
-    this.activeAlerts = new Map();
+    // Per-user queue for alert sends, and clicks currently being processed.
+    // The alerts themselves live in spamStore so they survive restarts.
     this.alertLocks = new Map();
+    this.busy = new Set();
   }
 
   static getInstance(client) {
@@ -113,25 +136,23 @@ class SpamActionHandler {
     return SpamActionHandler.instance;
   }
 
-  buildActionRow(userId) {
-    return new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`spam_confirm:${userId}`)
-        .setLabel('✅ Confirmed Spam')
-        .setStyle(ButtonStyle.Success),
-      new ButtonBuilder()
-        .setCustomId(`spam_falsePositive:${userId}`)
-        .setLabel('❌ False Positive')
-        .setStyle(ButtonStyle.Danger),
-      new ButtonBuilder()
-        .setCustomId(`spam_banUser:${userId}`)
-        .setLabel('🔨 Ban User')
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`spam_adjustTimeout:${userId}`)
-        .setLabel('🔧 Adjust Timeout')
-        .setStyle(ButtonStyle.Secondary)
+  /** The Kick button is dropped once a user has been kicked: next step is Ban. */
+  buildActionRow(userId, guildId) {
+    const button = (action, label, style) => new ButtonBuilder()
+      .setCustomId(`spam_${action}:${userId}`)
+      .setLabel(label)
+      .setStyle(style);
+
+    const buttons = [button('warn', 'Confirm Spam - Warning', ButtonStyle.Primary)];
+    if (!spamStore.wasRemovedBefore(guildId, userId)) {
+      buttons.push(button('kick', 'Confirm Spam - Kick', ButtonStyle.Secondary));
+    }
+    buttons.push(
+      button('ban', 'Confirm Spam - Ban', ButtonStyle.Danger),
+      button('falsePositive', 'False Positive', ButtonStyle.Success)
     );
+
+    return new ActionRowBuilder().addComponents(...buttons);
   }
 
   async handleDetection(detection, message) {
@@ -139,36 +160,21 @@ class SpamActionHandler {
 
     const alertKey = buildAlertKey(guildId, userId);
 
-    const existingAlert = this.activeAlerts.get(alertKey);
-    if (existingAlert && existingAlert.locked) {
-      return;
-    }
-
-    const fields = this.buildFields(detection, []);
     const embed = buildSpamAlertEmbed({
       title: confidenceLevel === 'high'
         ? '🚨 Spam Detected & Actioned'
         : '⚠️ Suspicious Activity — Review Required',
       color: confidenceLevel === 'high' ? 0xFF0000 : 0xFFA500,
       avatar: message.author.displayAvatarURL({ dynamic: true }),
-      fields
+      fields: this.buildFields(detection, [])
     });
 
-    const alertMessage = await this.sendOrUpdateAlert(userId, embed, guildId);
-
-    // Remember which messages are still live so a staff "Confirm"/"Ban" on a
+    // Also remembers which messages are still live, so a staff button on a
     // low-confidence alert can clean them up (nothing was auto-deleted yet).
-    const trackedAlert = this.activeAlerts.get(alertKey);
-    if (trackedAlert) {
-      const known = new Map((trackedAlert.pendingEvidence || []).map(ev => [ev.messageId, ev]));
-      for (const ev of evidence || []) {
-        if (ev.channelId && ev.messageId) known.set(ev.messageId, ev);
-      }
-      trackedAlert.pendingEvidence = [...known.values()];
-    }
+    const alertMessage = await this.sendOrUpdateAlert(userId, embed, guildId, evidence);
 
     if (confidenceLevel === 'high') {
-      const actionsTaken = await this.applyAutomaticAction(
+      const { actionsTaken, remaining } = await this.applyAutomaticAction(
         userId,
         message,
         triggeredRules,
@@ -176,16 +182,17 @@ class SpamActionHandler {
         guildId
       );
 
-      // High confidence deleted everything tracked so far.
-      const afterAuto = this.activeAlerts.get(alertKey);
-      if (afterAuto) afterAuto.pendingEvidence = [];
+      const alert = spamStore.getAlert(alertKey);
+      if (alert) {
+        alert.pendingEvidence = remaining;
+        spamStore.setAlert(alertKey, alert);
+      }
 
-      const updatedFields = this.buildFields(detection, actionsTaken);
       const updatedEmbed = buildSpamAlertEmbed({
         title: '🚨 Spam Detected & Actioned',
         color: 0xFF0000,
         avatar: message.author.displayAvatarURL({ dynamic: true }),
-        fields: updatedFields
+        fields: this.buildFields(detection, actionsTaken)
       });
 
       if (alertMessage) {
@@ -208,7 +215,8 @@ class SpamActionHandler {
       accountCreated,
       joinedServer,
       userId,
-      userTag
+      userTag,
+      guildId
     } = detection;
 
     const fields = [];
@@ -229,6 +237,18 @@ class SpamActionHandler {
       inline: true
     });
 
+    const history = spamStore.getHistory(guildId, userId);
+    if (history.length > 0) {
+      const count = type => history.filter(e => e.type === type).length;
+      const lines = [
+        `Warnings: ${count('warning')} · Kicks: ${count('kick')} · Bans: ${count('ban')} · False positives: ${count('falsePositive')}`
+      ];
+      if (spamStore.wasRemovedBefore(guildId, userId)) {
+        lines.push('🔴 **Removed before — next step is a ban**');
+      }
+      fields.push({ name: '📁 Previous Alerts', value: lines.join('\n'), inline: false });
+    }
+
     if (activityStats) {
       fields.push({
         name: '📊 Server Activity History',
@@ -248,12 +268,12 @@ class SpamActionHandler {
 
     fields.push({
       name: 'Triggered Rules',
-      value: triggeredRules
+      value: clampField(triggeredRules
         .map(rule => {
           const icon = SEVERITY_ICON[rule.severity] || '🔹';
           return `${icon} **${rule.name}**: ${rule.description}`;
         })
-        .join('\n'),
+        .join('\n')),
       inline: false
     });
 
@@ -278,7 +298,7 @@ class SpamActionHandler {
 
     fields.push({
       name: 'Evidence',
-      value: evidenceText || 'No evidence available',
+      value: clampField(evidenceText || 'No evidence available'),
       inline: false
     });
 
@@ -299,7 +319,7 @@ class SpamActionHandler {
     return fields;
   }
 
-async sendOrUpdateAlert(userId, embed, guildId) {
+async sendOrUpdateAlert(userId, embed, guildId, evidence = []) {
   const alertKey = buildAlertKey(guildId, userId);
   const lock = this.alertLocks.get(alertKey) || Promise.resolve();
 
@@ -319,31 +339,34 @@ async sendOrUpdateAlert(userId, embed, guildId) {
             }
 
             const alertChannel = await this.client.channels.fetch(alertChannelId);
-            const components = [this.buildActionRow(userId)];
+            const components = [this.buildActionRow(userId, guildId)];
 
-            const existingAlert = this.activeAlerts.get(alertKey);
-            if (existingAlert) {
-              if (existingAlert.locked) return existingAlert.message;
-              await existingAlert.message.edit({ embeds: [embed], components });
-              existingAlert.embed = embed;
+            const openAlert = spamStore.getAlert(alertKey);
+            const known = new Map((openAlert?.pendingEvidence || []).map(ev => [ev.messageId, ev]));
+            for (const ev of evidence || []) {
+              if (ev.channelId && ev.messageId) {
+                known.set(ev.messageId, { channelId: ev.channelId, messageId: ev.messageId });
+              }
+            }
+            const pendingEvidence = [...known.values()];
+
+            let message = openAlert
+              ? await alertChannel.messages.fetch(openAlert.messageId).catch(() => null)
+              : null;
+
+            if (message) {
+              await message.edit({ embeds: [embed], components });
               logger.info(
-                `[SPAM] Edited existing alert for user ${userId} in guild ${guildId} (message ${existingAlert.message.id})`
+                `[SPAM] Edited existing alert for user ${userId} in guild ${guildId} (message ${message.id})`
               );
-              return existingAlert.message;
+            } else {
+              message = await alertChannel.send({ embeds: [embed], components });
+              logger.info(
+                `[SPAM] Created new alert for user ${userId} in guild ${guildId} (message ${message.id})`
+              );
             }
 
-            const message = await alertChannel.send({ embeds: [embed], components });
-
-            this.activeAlerts.set(alertKey, {
-              message,
-              embed,
-              locked: false
-            });
-
-            logger.info(
-              `[SPAM] Created new alert for user ${userId} in guild ${guildId} (message ${message.id})`
-            );
-
+            spamStore.setAlert(alertKey, { messageId: message.id, pendingEvidence });
             return message;
           })(),
           5000,
@@ -365,6 +388,7 @@ async sendOrUpdateAlert(userId, embed, guildId) {
 
   return operation;
 }
+
   async applyAutomaticAction(userId, message, triggeredRules, evidence, guildId) {
     const actionsTaken = [];
 
@@ -378,7 +402,7 @@ async sendOrUpdateAlert(userId, embed, guildId) {
         `[SPAM] Suppressed auto-action for user ${userId} in guild ${guildId} — all evidence is from protected channels`
       );
       actionsTaken.push('Auto-action suppressed: all triggering messages are from protected channels (pending staff review)');
-      return actionsTaken;
+      return { actionsTaken, remaining: evidence || [] };
     }
 
     // Rules like "Suspicious Pattern" (a keyword/phrase match on a single
@@ -419,13 +443,13 @@ async sendOrUpdateAlert(userId, embed, guildId) {
       );
     }
 
-    const deleteCount = await this.deleteSpamMessages(message.guild, evidence);
-    if (deleteCount > 0) {
+    const { deleted, failed } = await this.deleteSpamMessages(message.guild, evidence);
+    if (deleted > 0) {
       const channelCount = new Set(
         (evidence || []).map(ev => ev.channelId).filter(Boolean)
       ).size;
       actionsTaken.push(
-        `Deleted ${deleteCount} message${deleteCount !== 1 ? 's' : ''} across ${channelCount} channel${channelCount !== 1 ? 's' : ''}`
+        `Deleted ${deleted} message${deleted !== 1 ? 's' : ''} across ${channelCount} channel${channelCount !== 1 ? 's' : ''}`
       );
     }
 
@@ -433,24 +457,19 @@ async sendOrUpdateAlert(userId, embed, guildId) {
       actionsTaken.push('No timeout applied — message-only match, flagged for moderator review');
     }
 
-    return actionsTaken;
+    return { actionsTaken, remaining: failed };
   }
 
-  /** Delete messages an alert still tracks as live (low-confidence alerts that a mod then confirms). */
-  async deletePendingEvidence(guild, alert) {
-    const pending = alert?.pendingEvidence || [];
-    if (pending.length === 0) return 0;
-    const deleted = await this.deleteSpamMessages(guild, pending);
-    alert.pendingEvidence = [];
-    return deleted;
-  }
-
+  /**
+   * @returns {Promise<{deleted:number, failed:object[]}>} `failed` holds the
+   * messages that are still up. A message that is already gone counts as neither.
+   */
   async deleteSpamMessages(guild, evidence) {
-    if (!evidence || evidence.length === 0) return 0;
-
     let deleted = 0;
+    const failed = [];
+    const UNKNOWN = new Set([10003, 10008]); // Unknown Channel / Unknown Message
 
-    for (const ev of evidence) {
+    for (const ev of evidence || []) {
       const { channelId, messageId } = ev;
       if (!channelId || !messageId) {
         logger.warn(`[SPAM][DELETE] Skipping evidence entry — missing channelId or messageId`);
@@ -458,29 +477,10 @@ async sendOrUpdateAlert(userId, embed, guildId) {
       }
 
       try {
-        let channel = guild.channels.cache.get(channelId);
-        if (!channel) {
-          channel = await this.client.channels.fetch(channelId).catch(() => null);
-        }
-
-        if (!channel) {
-          logger.warn(
-            `[SPAM][DELETE] Channel not found: channelId=${channelId}, messageId=${messageId}`
-          );
-          continue;
-        }
-
-        let msg = channel.messages?.cache?.get(messageId);
-        if (!msg) {
-          msg = await channel.messages.fetch(messageId).catch(() => null);
-        }
-
-        if (!msg) {
-          logger.warn(
-            `[SPAM][DELETE] Message not found: channelId=${channelId}, messageId=${messageId}`
-          );
-          continue;
-        }
+        const channel = guild.channels.cache.get(channelId)
+          || await this.client.channels.fetch(channelId);
+        const msg = channel.messages.cache.get(messageId)
+          || await channel.messages.fetch(messageId);
 
         await msg.delete();
         deleted++;
@@ -488,13 +488,15 @@ async sendOrUpdateAlert(userId, embed, guildId) {
           `[SPAM][DELETE] Deleted message: channelId=${channelId}, messageId=${messageId}`
         );
       } catch (err) {
+        if (UNKNOWN.has(err.code)) continue;
+        failed.push(ev);
         logger.error(
           `[SPAM][DELETE] Failed to delete message: channelId=${channelId}, messageId=${messageId} — ${err.message}`
         );
       }
     }
 
-    return deleted;
+    return { deleted, failed };
   }
 
   getTimeoutSeconds(triggeredRules) {
@@ -510,15 +512,9 @@ async sendOrUpdateAlert(userId, embed, guildId) {
   async markPendingReview(userId, alertMessage, updatedEmbed, guildId) {
     try {
       const pendingEmbed = buildPendingReviewEmbed({ originalEmbed: updatedEmbed });
-      const components = [this.buildActionRow(userId)];
+      const components = [this.buildActionRow(userId, guildId)];
 
       await alertMessage.edit({ embeds: [pendingEmbed], components });
-
-      const alertKey = buildAlertKey(guildId, userId);
-      const alert = this.activeAlerts.get(alertKey);
-      if (alert) {
-        alert.embed = pendingEmbed;
-      }
 
       logger.info(
         `[SPAM] Alert for ${userId} in guild ${guildId} updated to Pending Staff Review`
@@ -528,118 +524,168 @@ async sendOrUpdateAlert(userId, embed, guildId) {
     }
   }
 
-  async lockAlert(userId, alertMessage, originalEmbed, actionDescription, moderatorTag, moderatorId, guildId) {
+  async lockAlert(userId, alertMessage, actionDescription, moderator, guildId) {
+    // Forget the open alert first, so a repeat offence raises a fresh one, and
+    // drop the recent-message window so it can't re-trigger on these messages.
+    spamStore.deleteAlert(buildAlertKey(guildId, userId));
+    spamDetector.resetUserState(guildId, userId);
+
     try {
       const finalEmbed = buildFinalActionEmbed({
-        originalEmbed,
+        originalEmbed: alertMessage.embeds[0],
         actionDescription,
-        moderatorTag: moderatorTag || 'System',
-        moderatorId: moderatorId || 'N/A'
+        moderatorTag: moderator.tag,
+        moderatorId: moderator.id
       });
 
       await alertMessage.edit({ embeds: [finalEmbed], components: [] });
 
-      const alertKey = buildAlertKey(guildId, userId);
-      const alert = this.activeAlerts.get(alertKey);
-      if (alert) {
-        alert.locked = true;
-        alert.embed = finalEmbed;
-      }
-
       logger.info(
-        `[SPAM] Alert for ${userId} in guild ${guildId} locked/resolved by ${moderatorTag || 'System'}`
+        `[SPAM] Alert for ${userId} in guild ${guildId} locked/resolved by ${moderator.tag}`
       );
     } catch (err) {
       logger.error(`[SPAM] Error locking alert in guild ${guildId}: ${err.message}`);
     }
   }
 
-  async handleInteraction(interaction) {
+  async sendWarning(guild, userId, moderator) {
+    const { totalWarnings } = moderationService.addWarning(userId, moderator.id, WARNING_REASON, guild.id);
     try {
-      const parts = interaction.customId.split(':');
-      const actionType = parts[0];
-      const userId = parts[1];
-      const guildId = interaction.guildId;
-      const alertKey = buildAlertKey(guildId, userId);
-      const alert = this.activeAlerts.get(alertKey);
-
-      if (!alert || alert.locked) {
-        return interaction.reply({ content: 'This alert is already resolved.', flags: MessageFlags.Ephemeral });
-      }
-
-      const member = await fetchMemberSafe(interaction.guild, userId, 2000);
-
-      let actionDescription = '';
-
-      switch (actionType) {
-        case 'spam_confirm': {
-          const removed = await this.deletePendingEvidence(interaction.guild, alert);
-          actionDescription = removed > 0
-            ? `Confirmed as spam — deleted ${removed} remaining message${removed !== 1 ? 's' : ''}`
-            : 'Confirmed as spam — timeout kept';
-          break;
-        }
-
-        case 'spam_falsePositive':
-          if (member) await modActions.removeTimeout(member, 'Marked as false positive');
-          actionDescription = 'Marked as false positive — timeout removed';
-          break;
-
-        case 'spam_banUser': {
-          // Clean up first -- once banned, nothing else ties the user to these posts.
-          await this.deletePendingEvidence(interaction.guild, alert);
-          await modActions.banUser(interaction.guild, userId, 'Spam — moderator action');
-          actionDescription = 'User banned by moderator';
-          break;
-        }
-
-        case 'spam_adjustTimeout':
-          return interaction.reply({
-            content: 'Timeout adjustment is not implemented yet.',
-            flags: MessageFlags.Ephemeral
-          });
-
-        default:
-          return interaction.reply({ content: 'Unknown action.', flags: MessageFlags.Ephemeral });
-      }
-
-      await this.lockAlert(
-        userId,
-        alert.message,
-        alert.embed,
-        actionDescription,
-        interaction.user.tag,
-        interaction.user.id,
-        guildId
+      const user = await this.client.users.fetch(userId);
+      await user.send(
+        `⚠️ You have received a warning in **${guild.name}**.\nReason: ${WARNING_REASON}\nTotal warnings: ${totalWarnings}`
       );
-
-      await interaction.reply({
-        content: `✅ Action applied: ${actionDescription}`,
-        flags: MessageFlags.Ephemeral
-      });
-
-      logger.info(
-        `[SPAM] Moderator action by ${interaction.user.tag} in guild ${guildId}: ${actionDescription} for user ${userId}`
-      );
+      return `Warning ${totalWarnings} recorded and sent by DM`;
     } catch (err) {
-      logger.error(`[SPAM] Error handling interaction: ${err.message}`);
-      await interaction.reply({
-        content: '❌ An error occurred while processing your action.',
-        flags: MessageFlags.Ephemeral
-      }).catch(() => {});
+      logger.warn(`[SPAM] Could not DM warning to ${userId}: ${err.message}`);
+      return `Warning ${totalWarnings} recorded, but the DM could not be delivered`;
+    }
+  }
+
+  /**
+   * Carry out one button's action.
+   * @returns {Promise<{ok:boolean, text:string}>} ok=false leaves the alert open.
+   */
+  async applyStaffAction(action, interaction, userId, alert) {
+    const { guild, user: moderator } = interaction;
+    const notes = [];
+
+    let member = null;
+    try {
+      member = await guild.members.fetch(userId);
+    } catch (err) {
+      if (err.code !== 10007) { // Unknown Member = they left
+        return { ok: false, text: `Could not look up the user: ${err.message}. Nothing was done.` };
+      }
+    }
+
+    if (action === 'spam_falsePositive') {
+      if (isTimedOut(member)) {
+        if (!await modActions.removeTimeout(member, 'Marked as false positive')) {
+          return { ok: false, text: 'Could not remove the timeout (check the bot\'s permissions and role position).' };
+        }
+        notes.push('timeout removed');
+      } else {
+        notes.push('no timeout to remove');
+      }
+      spamStore.addHistory(guild.id, userId, 'falsePositive', moderator.id);
+      return { ok: true, text: `Marked as false positive — ${notes.join(', ')}` };
+    }
+
+    const { deleted, failed } = await this.deleteSpamMessages(guild, alert.pendingEvidence);
+    alert.pendingEvidence = failed;
+    spamStore.setAlert(buildAlertKey(guild.id, userId), alert);
+    if (deleted > 0) notes.push(`deleted ${deleted} message${deleted !== 1 ? 's' : ''}`);
+    if (failed.length > 0) notes.push(`⚠️ ${failed.length} message(s) could NOT be deleted`);
+    const cleanup = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+    const reason = `Spam — confirmed by ${moderator.tag}`;
+
+    if (action === 'spam_warn') {
+      const warning = await this.sendWarning(guild, userId, moderator);
+      spamStore.addHistory(guild.id, userId, 'warning', moderator.id);
+      const timeout = isTimedOut(member) ? '. Existing timeout left in place' : '';
+      return { ok: true, text: `Confirmed spam — ${warning}${cleanup}${timeout}` };
+    }
+
+    if (action === 'spam_kick') {
+      if (!member) {
+        return { ok: false, text: `Not kicked: the user is no longer in the server${cleanup}. Ban or warn instead.` };
+      }
+      if (!await modActions.kickUser(member, reason)) {
+        return { ok: false, text: `KICK FAILED${cleanup}. Check the bot's Kick Members permission and role position.` };
+      }
+      spamStore.addHistory(guild.id, userId, 'kick', moderator.id);
+      return { ok: true, text: `Confirmed spam — user kicked${cleanup}` };
+    }
+
+    if (!await modActions.banUser(guild, userId, reason)) {
+      return { ok: false, text: `BAN FAILED${cleanup}. Check the bot's Ban Members permission and role position.` };
+    }
+    spamStore.addHistory(guild.id, userId, 'ban', moderator.id);
+    return { ok: true, text: `Confirmed spam — user banned${cleanup}` };
+  }
+
+  async handleInteraction(interaction) {
+    const [action, userId] = interaction.customId.split(':');
+    const guildId = interaction.guildId;
+    const alertKey = buildAlertKey(guildId, userId);
+    const ephemeral = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+
+    try {
+      if (!isModerator(interaction.member)) {
+        return await ephemeral('Only moderators can resolve spam alerts.');
+      }
+      if (!['spam_warn', 'spam_kick', 'spam_ban', 'spam_falsePositive'].includes(action)) {
+        return await ephemeral('That button is from an older version of the bot and no longer works.');
+      }
+
+      const alert = spamStore.getAlert(alertKey);
+      if (!alert || alert.messageId !== interaction.message.id) {
+        return await ephemeral('This alert is already resolved.');
+      }
+      if (action === 'spam_kick' && spamStore.wasRemovedBefore(guildId, userId)) {
+        return await ephemeral('This user has been removed before. Use Confirm Spam - Ban.');
+      }
+      if (this.busy.has(alertKey)) {
+        return await ephemeral('Another action on this alert is still running.');
+      }
+
+      this.busy.add(alertKey);
+      try {
+        // Deletes plus a kick/ban can take longer than Discord's 3 second limit.
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+        const { ok, text } = await this.applyStaffAction(action, interaction, userId, alert);
+        if (ok) {
+          await this.lockAlert(userId, interaction.message, text, interaction.user, guildId);
+        }
+
+        await interaction.editReply({ content: ok ? `✅ ${text}` : `❌ ${text}\nThe alert is still open.` });
+        logger.info(
+          `[SPAM] ${action} by ${interaction.user.tag} in guild ${guildId} for user ${userId}: ${text}`
+        );
+      } finally {
+        this.busy.delete(alertKey);
+      }
+    } catch (err) {
+      logger.error(`[SPAM] Error handling interaction: ${err.stack || err.message}`);
+      const content = '❌ An error occurred while processing your action.';
+      await (interaction.deferred
+        ? interaction.editReply({ content })
+        : ephemeral(content)
+      ).catch(() => {});
     }
   }
 
   resetUserState(guildId, userId) {
     const alertKey = buildAlertKey(guildId, userId);
-    this.activeAlerts.delete(alertKey);
+    spamStore.deleteAlert(alertKey);
     this.alertLocks.delete(alertKey);
     logger.info(`[SPAM] State reset for user ${userId} in guild ${guildId}`);
   }
 
   resetAllState() {
-    const count = this.activeAlerts.size;
-    this.activeAlerts.clear();
+    const count = spamStore.clearAlerts();
     this.alertLocks.clear();
     logger.info(`[SPAM] State reset for all users (${count} entries cleared)`);
     return count;
