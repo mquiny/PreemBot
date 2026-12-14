@@ -68,6 +68,49 @@ async function fetchRevision(slug, revision, apiKey, appName, appVersion) {
   }
 }
 
+// Nexus writes versions out in full. Cyberpunk's "2.3.1.0" is patch 2.31 and
+// "2.5.0.0" is 2.5; other games just lose their trailing zeros.
+function formatGameVersion(reference, domain) {
+  const parts = String(reference || '').trim().split('.');
+  while (parts.length > 2 && /^0+$/.test(parts[parts.length - 1])) parts.pop();
+  if (domain === 'cyberpunk2077' && parts.length > 2 && parts.every(p => /^\d+$/.test(p))) {
+    return `${parts[0]}.${parts.slice(1).join('')}`;
+  }
+  return parts.join('.');
+}
+
+/**
+ * The game version a revision was published for, or null if Nexus doesn't
+ * say. If it lists several, the newest one.
+ */
+async function fetchGameVersion(slug, revision, apiKey, appName, appVersion) {
+  const query = `
+    query GameVersion($slug: String!, $revision: Int) {
+      collectionRevision(slug: $slug, revision: $revision, viewAdultContent: true) {
+        gameVersions { reference }
+        collection { game { domainName } }
+      }
+    }
+  `;
+  const response = await axios.post(API_URL, { query, variables: { slug, revision } }, {
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: apiKey,
+      'Application-Name': appName,
+      'Application-Version': appVersion,
+    },
+    timeout: 10000
+  });
+  if (response.data.errors) {
+    throw new Error(response.data.errors.map(error => error.message).join(', '));
+  }
+  const found = response.data.data?.collectionRevision;
+  const references = (found?.gameVersions || []).map(v => v.reference).filter(Boolean);
+  if (!references.length) return null;
+  references.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return formatGameVersion(references[references.length - 1], found.collection?.game?.domainName);
+}
+
 function getCollectionSlug(name) {
   const normalizedName = name.toLowerCase().trim();
   return COLLECTION_MAPPINGS.slugs[normalizedName] || name;
@@ -147,6 +190,8 @@ function processModFiles(modFiles) {
 
 module.exports = {
   fetchRevision,
+  fetchGameVersion,
+  formatGameVersion,
   getCollectionSlug,
   getCollectionName,
   computeDiff,

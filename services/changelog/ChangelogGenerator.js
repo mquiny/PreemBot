@@ -4,6 +4,7 @@ const { EmbedBuilder } = require('discord.js');
 const logger = require('../../utils/logger');
 const GameVersionManager = require('../../utils/GameVersionManager');
 const guildConfigManager = require('../../config/guildConfigManager');
+const { fetchGameVersion } = require('../../utils/nexusApi');
 const siteChangelogDispatcher = require('../../utils/siteChangelogDispatcher');
 const { alertRemovedFeaturedMods } = require('../../utils/featuredModAlert');
 
@@ -29,6 +30,30 @@ class ChangelogGenerator {
     return new TemplateClass(groupConfig);
   }
 
+  // What Nexus says the revision is for, remembered for next time. The one
+  // saved with /changelogconfig is used if Nexus can't tell us.
+  async gameVersionFor(guildId, slug, revision) {
+    const saved = GameVersionManager.getVersion(guildId, slug);
+    try {
+      const reported = await fetchGameVersion(
+        slug,
+        revision,
+        process.env.NEXUS_API_KEY,
+        process.env.APP_NAME,
+        process.env.APP_VERSION
+      );
+      if (!reported) return saved;
+      // Reposting an old revision mustn't take the saved version backwards.
+      if (!(Number(reported) < Number(saved))) {
+        GameVersionManager.setVersion(guildId, slug, reported);
+      }
+      return reported;
+    } catch (error) {
+      logger.warn(`[CHANGELOG] Couldn't get the game version for ${slug} rev ${revision}, using ${saved}: ${error.message}`);
+      return saved;
+    }
+  }
+
   async sendChangelog(client, guildId, groupConfig, revisionData) {
     try {
       const channelId = groupConfig.channelId;
@@ -43,8 +68,8 @@ class ChangelogGenerator {
 
       let gameVersion = groupConfig.gameVersion;
       if (revisionData.collections && revisionData.collections.length > 0) {
-        const slug = revisionData.collections[0].slug;
-        gameVersion = GameVersionManager.getVersion(guildId, slug);
+        const { slug, newRev } = revisionData.collections[0];
+        gameVersion = await this.gameVersionFor(guildId, slug, newRev);
       }
 
       const revisionInfo = {
