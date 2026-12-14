@@ -19,6 +19,7 @@
 // capped at "delete + ask staff to confirm / ban", never a timeout.
 const { RULE_DEFAULTS } = require('../spamConfigResolver');
 const { analyzeScamSignals } = require('./scamSignals');
+const scamPhrases = require('../scamPhrases');
 
 module.exports = function scamIntentRule(message, config = {}, activityStats) {
   if (!config || config.enabled !== true) return { triggered: false };
@@ -38,7 +39,7 @@ module.exports = function scamIntentRule(message, config = {}, activityStats) {
     return { triggered: false };
   }
 
-  const { score: baseScore, categories } = analyzeScamSignals(content);
+  const { score: baseScore, categories } = analyzeScamSignals(content, scamPhrases.forGuild(message.guildId));
   if (categories.length < Number(ruleConfig.minCategories)) return { triggered: false };
 
   // A near-empty history makes an unsolicited pitch more suspicious.

@@ -16,6 +16,7 @@ const SIGNALS = [
     key: 'broadcastGreeting',
     label: 'Broadcast greeting to the whole server',
     weight: 1,
+    examples: ['hello everyone', 'hi guys', 'attention all'],
     patterns: [
       /^\W*(?:hey|hi|hello|hola|greetings|good (?:day|morning|evening))[\s,!.-]*(?:everyone|everybody|guys|all|folks|there|community|friends)\b/i,
       /\battention (?:everyone|all|members)\b/i
@@ -25,6 +26,7 @@ const SIGNALS = [
     key: 'servicesOffer',
     label: 'Advertises paid services / commissions',
     weight: 2,
+    examples: ["i'm a freelance artist", 'commissions open', 'for hire', 'i do art commissions'],
     patterns: [
       // Self-introduction as a creator for hire: "I'm a freelance digital artist"
       /\bi(?:'m| am)\s+(?:also\s+|currently\s+)?(?:(?:a|an)\s+(?:[\w-]+\s+){0,2}?)?(?:freelance(?:r)?|freelancing|commission[- ]based)\b/i,
@@ -42,6 +44,7 @@ const SIGNALS = [
     key: 'hiringLure',
     label: 'Job / paid-opportunity lure',
     weight: 2,
+    examples: ['we are hiring', 'paid work', 'job offer', 'quick money'],
     patterns: [
       /\b(?:we(?:'re| are)|i(?:'m| am)) (?:currently )?(?:hiring|recruiting)\b/i,
       /\b(?:paid|high[- ]paying|well[- ]paid) (?:work|job|project|position|opportunity|gig|commission)s?\b/i,
@@ -54,6 +57,7 @@ const SIGNALS = [
     key: 'dmSolicit',
     label: 'Asks people to DM / contact them privately',
     weight: 2,
+    examples: ['dm me', 'message me', 'feel free to contact', 'my dms are open'],
     patterns: [
       /\b(?:dm|pm|message|text|inbox|contact|msg)\s+me\b/i,
       /\bsend me a (?:dm|pm|message|msg)\b/i,
@@ -65,6 +69,7 @@ const SIGNALS = [
     key: 'offPlatform',
     label: 'Moves the conversation off Discord',
     weight: 2,
+    examples: ['telegram', 'whatsapp', 'add me on', 'email me'],
     patterns: [
       /\b(?:telegram|whatsapp|signal|skype|wickr|kik)\b/i,
       /\b(?:t\.me|wa\.me)\//i,
@@ -77,6 +82,7 @@ const SIGNALS = [
     key: 'paymentLure',
     label: 'Mentions payment methods / money',
     weight: 1,
+    examples: ['paypal', 'cashapp', 'gift cards', 'usdt', 'budget is $50'],
     patterns: [
       /\b(?:paypal|cash ?app|venmo|zelle|western union|wire transfer|gift ?cards?|bitcoin|btc|ethereum|usdt)\b/i,
       /\b(?:upfront|up-front|deposit) (?:payment|fee)?\b/i,
@@ -88,6 +94,7 @@ const SIGNALS = [
     key: 'portfolioLure',
     label: 'Points to a portfolio / profile',
     weight: 1,
+    examples: ['check my portfolio', 'see my work', 'my portfolio'],
     patterns: [
       /\b(?:check|see|view|look at)\s+(?:out\s+)?my\s+(?:portfolio|work|profile|artstation|gallery|previous work)\b/i,
       /\bmy portfolio\b/i
@@ -95,19 +102,36 @@ const SIGNALS = [
   }
 ];
 
+const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const straighten = text => String(text || '').replace(/[\u2018\u2019]/g, "'");
+
+/** A typed phrase as a whole-word, any-case match. */
+function phrasePattern(phrase, flags = 'i') {
+  const words = straighten(phrase).trim().split(/\s+/).map(escape).join('\\s+');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${words}(?![\\p{L}\\p{N}])`, `${flags}u`);
+}
+
 /**
  * @param {string} content raw message text
+ * @param {object} [overrides] per category: { builtin, extra, ignore } (see scamPhrases.js)
  * @returns {{score:number, categories:Array<{key:string,label:string,weight:number,match:string}>}}
  */
-function analyzeScamSignals(content) {
+function analyzeScamSignals(content, overrides = {}) {
   // Phones type curly apostrophes, which the patterns below don't match.
-  const text = String(content || '').replace(/[\u2018\u2019]/g, "'");
+  const text = straighten(content);
   if (!text.trim()) return { score: 0, categories: [] };
 
   const categories = [];
   for (const signal of SIGNALS) {
-    for (const pattern of signal.patterns) {
-      const m = text.match(pattern);
+    const own = overrides[signal.key] || {};
+    // "Never count" phrases are blanked out before this category is checked.
+    const searched = (own.ignore || []).reduce((rest, phrase) => rest.replace(phrasePattern(phrase, 'gi'), ' | '), text);
+    const patterns = [
+      ...(own.builtin === false ? [] : signal.patterns),
+      ...(own.extra || []).map(phrase => phrasePattern(phrase))
+    ];
+    for (const pattern of patterns) {
+      const m = searched.match(pattern);
       if (m) {
         categories.push({
           key: signal.key,
@@ -147,4 +171,4 @@ function similarity(a, b) {
   return shared / (setA.size + setB.size - shared);
 }
 
-module.exports = { analyzeScamSignals, normalizeForComparison, similarity };
+module.exports = { SIGNALS, analyzeScamSignals, normalizeForComparison, similarity };

@@ -11,6 +11,7 @@
 // category or a link. Always deleteOnly (delete + staff review, no timeout).
 const { RULE_DEFAULTS } = require('../spamConfigResolver');
 const { analyzeScamSignals, normalizeForComparison, similarity } = require('./scamSignals');
+const scamPhrases = require('../scamPhrases');
 
 module.exports = function duplicateContentRule(message, activity, config = {}, activityStats) {
   if (!config || config.enabled !== true || !activity?.messages) return { triggered: false };
@@ -26,7 +27,7 @@ module.exports = function duplicateContentRule(message, activity, config = {}, a
   }
 
   const hasLink = /https?:\/\/|discord\.gg\//i.test(content);
-  if (analyzeScamSignals(content).categories.length === 0 && !hasLink) {
+  if (analyzeScamSignals(content, scamPhrases.forGuild(message.guildId)).categories.length === 0 && !hasLink) {
     return { triggered: false };
   }
 

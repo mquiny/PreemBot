@@ -1,6 +1,7 @@
 const logger = require('../utils/logger');
 const revisionMonitor = require('../services/RevisionMonitor');
-const cron = require('node-cron');
+const cronRegistry = require('../services/CronRegistry');
+const insights = require('../services/ServerInsightsService');
 const streetCredService = require('../services/StreetCredService');
 const { buildLeaderboardPayload } = require('../services/StreetCredSiteSnapshot');
 const { dispatchStreetCredToSite } = require('../utils/siteStreetCredDispatcher');
@@ -42,7 +43,12 @@ module.exports = {
     logger.info('[READY] Showcase watcher started'); // add this
 
     // Daily dormancy check — runs at 03:00 every day
-    cron.schedule('0 3 * * *', async () => {
+    cronRegistry.register({
+      id: 'streetcred-dormancy',
+      label: 'StreetCred dormancy check',
+      description: 'Marks members who have gone quiet as dormant.',
+      schedule: '0 3 * * *'
+    }, async () => {
       logger.info('[STREET_CRED] Running daily dormancy check…');
       for (const [, guild] of client.guilds.cache) {
         try {
@@ -52,10 +58,14 @@ module.exports = {
         }
       }
     });
-    logger.info('[READY] Street Creed daily dormancy cron registered (runs at 03:00)');
 
     // Daily SnapSmith expiration check — runs at 04:00 every day
-    cron.schedule('0 4 * * *', async () => {
+    cronRegistry.register({
+      id: 'snapsmith-expiry',
+      label: 'SnapSmith expiry check',
+      description: 'Removes SnapSmith roles that have run out.',
+      schedule: '0 4 * * *'
+    }, async () => {
       logger.info('[SNAPSMITH] Running daily expiration check…');
       for (const [, guild] of client.guilds.cache) {
         try {
@@ -65,10 +75,14 @@ module.exports = {
         }
       }
     });
-    logger.info('[READY] SnapSmith daily expiration cron registered (runs at 04:00)');
 
     // ⭐⭐⭐ SNAPMASTER — Monthly Eligibility Report (25th @ 12:00 UTC)
-    cron.schedule('0 12 25 * *', async () => {
+    cronRegistry.register({
+      id: 'snapmaster-report',
+      label: 'SnapMaster monthly report',
+      description: 'Posts who is eligible for SnapMaster.',
+      schedule: '0 12 25 * *'
+    }, async () => {
       logger.info('[SNAPMASTER] Running monthly eligibility report…');
 
       const ADMIN_CHANNEL = "1324990321393930240";
@@ -81,7 +95,7 @@ module.exports = {
 
       // Build forum posts for eligible users
       try {
-        const { buildSnapmasterForum } = require('../commands/snapmaster-forum');
+        const { buildSnapmasterForum } = require('../commands/snapmaster/snapmaster-forum');
         await buildSnapmasterForum(channel.guild);
         logger.info('[SNAPMASTER] Forum posts created successfully.');
       } catch (err) {
@@ -115,10 +129,14 @@ module.exports = {
       logger.info('[SNAPMASTER] Eligibility report posted.');
     });
 
-    logger.info('[READY] SnapMaster monthly eligibility cron registered (25th @ 12:00 UTC)');
 
     // ⭐⭐⭐ SNAPMASTER — Monthly Reset (1st @ 00:00 UTC)
-    cron.schedule('0 0 1 * *', async () => {
+    cronRegistry.register({
+      id: 'snapmaster-reset',
+      label: 'SnapMaster monthly reset',
+      description: 'Starts the SnapMaster count again.',
+      schedule: '0 0 1 * *'
+    }, async () => {
       logger.info('[SNAPMASTER] Running monthly reset…');
 
       try {
@@ -129,13 +147,17 @@ module.exports = {
       }
     });
 
-    logger.info('[READY] SnapMaster monthly reset cron registered (1st @ 00:00 UTC)');
 
     // Daily StreetCred site leaderboard snapshot — runs at 05:00 UTC.
     // dispatchStreetCredToSite is itself a no-op for every guild except
     // the one the site publishes for, so this loop stays harmless even
     // though it iterates every guild the bot is in.
-    cron.schedule('0 5 * * *', async () => {
+    cronRegistry.register({
+      id: 'streetcred-leaderboard',
+      label: 'Website leaderboard',
+      description: 'Sends the StreetCred leaderboard to the website.',
+      schedule: '0 5 * * *'
+    }, async () => {
       logger.info('[STREET_CRED] Running daily site leaderboard snapshot…');
       for (const [, guild] of client.guilds.cache) {
         try {
@@ -149,7 +171,6 @@ module.exports = {
         }
       }
     });
-    logger.info('[READY] StreetCred site leaderboard cron registered (runs at 05:00)');
 
     // Hourly collection-health batch — opt-in per guild via
     // COLLECTION_HEALTH_CHANNEL_IDS (see utils/guildConfig.js). Spreads
@@ -157,7 +178,12 @@ module.exports = {
     // sweep, so even a 900+ mod collection stays well under Nexus's API
     // rate limits. Posts a report to the configured channel once a full
     // sweep completes, then starts the next one from scratch.
-    cron.schedule('0 * * * *', async () => {
+    cronRegistry.register({
+      id: 'collection-health',
+      label: 'Collection health check',
+      description: 'Checks the next batch of collection mods on Nexus.',
+      schedule: '0 * * * *'
+    }, async () => {
       for (const [, guild] of client.guilds.cache) {
         const reportChannelId = getGuildChannelId(guild.id, 'collectionHealth');
         if (!reportChannelId) continue; // not opted in for this guild
@@ -266,6 +292,15 @@ module.exports = {
         }
       }
     });
-    logger.info('[READY] Collection health hourly cron registered');
+
+    cronRegistry.register({
+      id: 'server-statistics',
+      label: 'Admin Panel statistics',
+      description: "Updates the panel's activity and moderation figures.",
+      schedule: '15 0 * * *'
+    }, () => insights.update(client));
+
+    // Once at startup too, so the panel has figures straight away.
+    insights.update(client).catch(err => logger.warn(`[INSIGHTS] Startup update failed: ${err.message}`));
   }
 };
