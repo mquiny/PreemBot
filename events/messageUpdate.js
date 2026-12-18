@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const auditLogger = require('../utils/auditLogger');
 const logger = require('../utils/logger');
+const { handleDevPings } = require('../moderation/devPingGuard');
 const { dispatchFeedbackToSite } = require('../utils/siteFeedbackDispatcher');
 const { dispatchShowcaseToSite } = require('../utils/siteShowcaseDispatcher');
 const { dispatchRemovalToSite } = require('../utils/siteContentRemovalDispatcher');
@@ -101,6 +102,10 @@ async function refreshIfFeatured(newMessage) {
 module.exports = {
   name: 'messageUpdate',
   async execute(oldMessage, newMessage, client) {
+    // Adding a developer's @mention by editing a message is caught the same way.
+    // A partial message has no text to check, so it's left alone.
+    if (!newMessage.partial && await handleDevPings(newMessage)) return;
+
     // Runs unconditionally, before the author check below -- a tracked
     // submission's id is all refreshIfFeatured needs to decide whether
     // there's anything to do, and it fetches the full message itself if

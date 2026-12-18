@@ -7,6 +7,7 @@ const SpamActionHandler = require('../services/spam/SpamActionHandler');
 const streetCredService = require('../services/StreetCredService');
 const analyticsService = require('../services/AnalyticsService');
 const { handleModRequestModeration } = require('../moderation/modRequestGuard');
+const { handleDevPings } = require('../moderation/devPingGuard');
 const { getGuildChannelId } = require('../utils/guildConfig');
 const { trackHandlerExecution } = require('../utils/runtimeMonitor');
 
@@ -39,6 +40,10 @@ module.exports = {
       },
       async () => {
         await handleModRequestModeration(message);
+
+        // The Preem developers can't be pinged directly. A message that does is
+        // deleted and not looked at any further.
+        if (await handleDevPings(message)) return;
 
         const spamActionHandler = SpamActionHandler.getInstance(client);
 
