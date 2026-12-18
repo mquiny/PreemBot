@@ -5,6 +5,8 @@
 // Anyone else can be pinged freely, and the staff roles below can ping the
 // developers whenever they need to.
 
+const { deleteAsBot } = require('../utils/botDeletions');
+
 const PREEM_GUILD_ID = '1543366600525217802';
 
 // mquiny, excel and cara.
@@ -42,7 +44,7 @@ async function handleDevPings(message) {
     // If we can't tell whether they're staff, leave the message alone.
     if ((await isStaff(message)) !== false) return false;
 
-    await message.delete().catch(() => null);
+    await deleteAsBot(message, 'Pinged a Dev').catch(() => null);
 
     const warning = await message.channel.send({
       content: `${message.author}, please don't ping the Preem Devs directly. Your message has been removed. Ask your question here without pinging them and someone will get to it.`,

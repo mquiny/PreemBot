@@ -1,5 +1,6 @@
 // services/spam/SpamActionHandler.js
 
+const { deleteAsBot } = require('../../utils/botDeletions');
 const {
   ActionRowBuilder,
   ButtonBuilder,
@@ -482,7 +483,7 @@ async sendOrUpdateAlert(userId, embed, guildId, evidence = []) {
         const msg = channel.messages.cache.get(messageId)
           || await channel.messages.fetch(messageId);
 
-        await msg.delete();
+        await deleteAsBot(msg, 'Spam detected');
         deleted++;
         logger.info(
           `[SPAM][DELETE] Deleted message: channelId=${channelId}, messageId=${messageId}`

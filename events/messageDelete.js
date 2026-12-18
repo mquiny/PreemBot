@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const auditLogger = require('../utils/auditLogger');
 const logger = require('../utils/logger');
+const { takeBotDeletion } = require('../utils/botDeletions');
 const { dispatchRemovalToSite } = require('../utils/siteContentRemovalDispatcher');
 
 const SHOWCASE_SUBMISSIONS_PATH = path.join(__dirname, '..', 'data', 'showcaseSubmissions.json');
@@ -59,7 +60,10 @@ module.exports = {
     if (!message.author || message.author.bot) return;
 
     try {
-      await auditLogger.logMessageDeleted(client, message);
+      // When the bot removed it, say so and why: Discord's audit log doesn't
+      // record that.
+      const botReason = takeBotDeletion(message.id);
+      await auditLogger.logMessageDeleted(client, message, botReason ? 'PreemBot' : null, botReason);
     } catch (error) {
       logger.error('Error logging message delete event:', error);
     }

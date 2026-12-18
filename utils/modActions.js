@@ -1,6 +1,7 @@
 // services/modActions.js
 
 const logger = require('../utils/logger');
+const { deleteAsBot } = require('../utils/botDeletions');
 
 module.exports = {
   /**
@@ -69,7 +70,7 @@ module.exports = {
       const userMessages = messages.filter(msg => msg.author.id === userId);
 
       for (const msg of userMessages.values()) {
-        await msg.delete().catch(() => {});
+        await deleteAsBot(msg, 'Anti-spam cleanup').catch(() => {});
       }
 
       logger.info(`[MOD ACTION] Deleted ${userMessages.size} messages from ${userId}`);

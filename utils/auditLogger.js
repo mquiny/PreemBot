@@ -504,7 +504,7 @@ class AuditLogger {
   // MESSAGE DELETE (patched)
   // ============================
 
-  async logMessageDeleted(client, message, executorOverride = null) {
+  async logMessageDeleted(client, message, executorOverride = null, reason = null) {
     if (!message.guild?.id) return;
     if (message.channelId === this.getAuditChannel(message.guild.id)) return;
 
@@ -552,6 +552,7 @@ class AuditLogger {
     embed.addFields([
       { name: 'Author', value: `${message.author.tag} (${message.author.id})`, inline: true },
       { name: 'Deleted By', value: deletedBy, inline: true },
+      ...(reason ? [{ name: 'Reason', value: String(reason).slice(0, 1024), inline: true }] : []),
       { name: 'Channel', value: `${message.channel.toString()} (#${message.channel.name})`, inline: true },
       { name: 'Message ID', value: message.id, inline: true }
     ]);

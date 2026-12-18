@@ -1,5 +1,6 @@
 const { PermissionFlagsBits } = require('discord.js');
 const moderatorRoles = require('../config/moderatorRoles.json');
+const { deleteAsBot } = require('../utils/botDeletions');
 
 // Link-only channel -> where to send people who post anything else.
 const RESTRICTED_CHANNELS = new Map([
@@ -80,7 +81,7 @@ async function handleModRequestModeration(message) {
       return;
     }
 
-    await message.delete().catch(() => null);
+    await deleteAsBot(message, 'Posted non-Nexus link / general chat').catch(() => null);
 
     const warning = await message.channel.send({
       content: `${message.author}, this channel is only for Nexus mod request/removal links (brief summary is okay). Please move discussion and replies to <#${discussionChannelId}>.`,

@@ -1,6 +1,7 @@
 // handlers/imageOnlyHandler.js
 const mediaChannelService = require('../services/MediaChannelService');
 const logger = require('./logger');
+const { deleteAsBot } = require('./botDeletions');
 
 let listenerRegistered = false;
 
@@ -59,7 +60,7 @@ module.exports = (client) => {
 
         if (!hasImage && !hasLink) {
           try {
-            await message.delete();
+            await deleteAsBot(message, 'Image-only channel: no image or link');
             const reply = await message.channel.send({
               content: `${message.author}, your message was removed: this channel is for images or links only.`,
             });
@@ -77,7 +78,7 @@ module.exports = (client) => {
 
         if (!hasFile) {
           try {
-            await message.delete();
+            await deleteAsBot(message, 'File-only channel: no file attached');
             const reply = await message.channel.send({
               content: `${message.author}, your message was removed: this channel is for file uploads only.`,
             });

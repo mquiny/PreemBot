@@ -1,5 +1,6 @@
 const { Events } = require('discord.js');
 const CONSTANTS = require('../config/constants');
+const { deleteAsBot } = require('../utils/botDeletions');
 
 module.exports = {
     name: Events.MessageCreate,
@@ -12,7 +13,7 @@ module.exports = {
         // If the message mentions the support role and sender is ping-banned, delete message
         if (message.mentions.roles.has(CONSTANTS.ROLES.SUPPORT)) {
             try {
-                await message.delete();            
+                await deleteAsBot(message, 'Mentioned the support role while banned from pinging it');
 
                 // Attempt to DM the user as a reminder
                 try {
