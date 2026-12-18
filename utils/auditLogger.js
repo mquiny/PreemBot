@@ -553,8 +553,10 @@ class AuditLogger {
       { name: 'Author', value: `${message.author.tag} (${message.author.id})`, inline: true },
       { name: 'Deleted By', value: deletedBy, inline: true },
       ...(reason ? [{ name: 'Reason', value: String(reason).slice(0, 1024), inline: true }] : []),
-      { name: 'Channel', value: `${message.channel.toString()} (#${message.channel.name})`, inline: true },
-      { name: 'Message ID', value: message.id, inline: true }
+      // With a reason the top row is full, so Channel and Message ID each get a
+      // line of their own above the content; otherwise Channel joins the top row.
+      { name: 'Channel', value: `${message.channel.toString()} (#${message.channel.name})`, inline: !reason },
+      { name: 'Message ID', value: message.id, inline: false }
     ]);
 
     if (message.content && message.content.length > 0) {
