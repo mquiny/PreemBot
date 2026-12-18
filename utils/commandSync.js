@@ -32,7 +32,11 @@ async function syncSlashCommands() {
     throw new Error('Missing guild configuration for command sync.');
   }
 
+  // Most commands are registered for the configured servers only. A command
+  // that sets `global: true` is registered everywhere the bot is, which is what
+  // earns the bot its "Supports Commands" badge.
   const commands = [];
+  const globalCommands = [];
   const commandsPath = path.join(__dirname, '../commands');
   const commandFiles = getAllCommandFiles(commandsPath);
 
@@ -45,7 +49,7 @@ async function syncSlashCommands() {
       if (Array.isArray(command)) {
         for (const subcommand of command) {
           if (subcommand.data && typeof subcommand.data.toJSON === 'function') {
-            commands.push(subcommand.data.toJSON());
+            (subcommand.global === true ? globalCommands : commands).push(subcommand.data.toJSON());
             logger.info(`Prepared subcommand: ${subcommand.data.name}`);
           } else {
             logger.error(`Subcommand in ${fullPath} is missing .data or .data.toJSON()`);
@@ -53,8 +57,8 @@ async function syncSlashCommands() {
           }
         }
       } else if (command.data && typeof command.data.toJSON === 'function') {
-        commands.push(command.data.toJSON());
-        logger.info(`Prepared command: ${command.data.name}`);
+        (command.global === true ? globalCommands : commands).push(command.data.toJSON());
+        logger.info(`Prepared ${command.global === true ? 'global ' : ''}command: ${command.data.name}`);
       } else {
         logger.error(`Command file ${fullPath} does not export a valid command with .data.toJSON()`);
         registrationFailed = true;
@@ -72,7 +76,14 @@ async function syncSlashCommands() {
 
   const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
 
-  // Register commands to ALL guilds
+  // Global commands first. Registering them replaces the whole global list.
+  logger.info(`Registering ${globalCommands.length} global application (/) command(s):`);
+  globalCommands.forEach(cmd => logger.info(`   - ${cmd.name}`));
+  await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: globalCommands });
+  logger.info('✅ Successfully reloaded global application (/) commands.');
+
+  // Register the rest to ALL guilds. A global command is left out here, so it
+  // doesn't show twice.
   for (const GUILD_ID of guildIds) {
     logger.info(`Registering ${commands.length} application (/) commands for guild ${GUILD_ID}:`);
     commands.forEach(cmd => logger.info(`   - ${cmd.name}`));
