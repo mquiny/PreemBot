@@ -53,6 +53,14 @@ This comprehensive audit logging system monitors and logs all moderation and mes
 - **Thread Deleted** (`threadDelete`) - 🗑️ Red
 - **Thread Updated** (`threadUpdate`) - ✏️ Blue
 
+### Role and Server Settings Events
+- **Role Created** (`roleCreate`) - 🏷️ Green
+- **Role Deleted** (`roleDelete`) - 🗑️ Red
+- **Role Updated** (`roleUpdate`) - ✏️ Blue (name, colour, icon, permissions)
+- **Server Settings Updated** (`guildUpdate`) - ⚙️ Blue
+
+These are read from Discord's own audit log, so each one shows who made the change. They need the View Audit Log permission.
+
 ## Embed Information
 
 Each audit log includes:
@@ -89,6 +97,7 @@ Events are configured per guild in `config/auditConfig.json`:
 The bot needs the following intents and permissions:
 - **Intents**: `GuildMembers`, `GuildModeration`, `GuildMessages`, `MessageContent`
 - **Permissions**: `Send Messages`, `Embed Links` in the audit channel
+- **Server permission**: `View Audit Log`
 
 ## Administration
 

@@ -1,5 +1,5 @@
 const { EmbedBuilder } = require('discord.js');
-const { AuditLogEvent } = require('discord.js');
+const { AuditLogEvent, PermissionsBitField } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
 const logger = require('./logger');
@@ -59,8 +59,112 @@ const DEFAULT_EVENTS = {
   threadCreate: { enabled: true, name: 'Thread Created', color: 3069299, emoji: '🧵' },
   threadDelete: { enabled: true, name: 'Thread Deleted', color: 16729943, emoji: '🗑️' },
   threadUpdate: { enabled: true, name: 'Thread Updated', color: 3622906, emoji: '✏️' },
-  guildMemberTimeout: { enabled: true, name: 'Member Timeout', color: 16752451, emoji: '⏰' }
+  guildMemberTimeout: { enabled: true, name: 'Member Timeout', color: 16752451, emoji: '⏰' },
+  roleCreate: { enabled: true, name: 'Role Created', color: 3069299, emoji: '🏷️' },
+  roleDelete: { enabled: true, name: 'Role Deleted', color: 16729943, emoji: '🗑️' },
+  roleUpdate: { enabled: true, name: 'Role Updated', color: 3622906, emoji: '✏️' },
+  guildUpdate: { enabled: true, name: 'Server Settings Updated', color: 3622906, emoji: '⚙️' }
 };
+
+// The entries in Discord's audit log that are posted as settings changes
+const SETTINGS_ACTIONS = {
+  [AuditLogEvent.RoleCreate]: 'roleCreate',
+  [AuditLogEvent.RoleDelete]: 'roleDelete',
+  [AuditLogEvent.RoleUpdate]: 'roleUpdate',
+  [AuditLogEvent.GuildUpdate]: 'guildUpdate'
+};
+
+const CHANGE_LABELS = {
+  name: 'Name',
+  color: 'Colour',
+  colors: 'Colour style',
+  hoist: 'Shown separately in member list',
+  mentionable: 'Anyone can @mention',
+  icon_hash: 'Icon',
+  unicode_emoji: 'Emoji icon',
+  splash_hash: 'Invite background',
+  discovery_splash_hash: 'Discovery background',
+  banner_hash: 'Banner',
+  description: 'Description',
+  owner_id: 'Owner',
+  afk_channel_id: 'AFK channel',
+  afk_timeout: 'AFK timeout (seconds)',
+  system_channel_id: 'System messages channel',
+  system_channel_flags: 'System message settings',
+  rules_channel_id: 'Rules channel',
+  public_updates_channel_id: 'Community updates channel',
+  safety_alerts_channel_id: 'Safety alerts channel',
+  widget_enabled: 'Server widget',
+  widget_channel_id: 'Widget channel',
+  verification_level: 'Verification level',
+  explicit_content_filter: 'Explicit media filter',
+  default_message_notifications: 'Default notifications',
+  mfa_level: '2FA required for moderation',
+  nsfw_level: 'Age restriction level',
+  vanity_url_code: 'Vanity invite',
+  preferred_locale: 'Server language',
+  premium_progress_bar_enabled: 'Boost progress bar'
+};
+
+// Settings Discord sends as numbers
+const CHANGE_VALUES = {
+  verification_level: ['None', 'Low', 'Medium', 'High', 'Highest'],
+  explicit_content_filter: ['Off', 'Members without roles', 'All members'],
+  default_message_notifications: ['All messages', 'Only mentions'],
+  mfa_level: ['Off', 'On']
+};
+
+const hexColour = (value) => (value ? `#${value.toString(16).padStart(6, '0').toUpperCase()}` : 'None');
+
+function formatChangeValue(key, value) {
+  if (value === undefined || value === null || value === '') return 'None';
+  if (CHANGE_VALUES[key]) return CHANGE_VALUES[key][value] || String(value);
+  if (key === 'color') return hexColour(value);
+  if (key === 'colors') {
+    const list = [value.primary_color, value.secondary_color, value.tertiary_color].filter(Boolean);
+    return list.length ? list.map(hexColour).join(', ') : 'None';
+  }
+  if (key === 'owner_id') return `<@${value}>`;
+  if (key.endsWith('_channel_id')) return `<#${value}>`;
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
+
+function permissionNames(bits) {
+  return new PermissionsBitField(BigInt(bits || 0)).toArray();
+}
+
+function describeChanges(changes = []) {
+  const lines = [];
+
+  for (const { key, old, new: next } of changes) {
+    if (key === 'permissions') {
+      const before = permissionNames(old);
+      const after = permissionNames(next);
+      const spaced = (name) => name.replace(/([a-z])([A-Z])/g, '$1 $2');
+      const added = after.filter(name => !before.includes(name)).map(spaced);
+      const removed = before.filter(name => !after.includes(name)).map(spaced);
+      if (added.length) lines.push(`**Permissions added:** ${added.join(', ')}`);
+      if (removed.length) lines.push(`**Permissions removed:** ${removed.join(', ')}`);
+      continue;
+    }
+
+    const label = CHANGE_LABELS[key] || key.replace(/_/g, ' ');
+
+    // Image changes arrive as hashes, which mean nothing to a reader
+    if (key.endsWith('_hash')) {
+      lines.push(`**${label}:** ${next ? (old ? 'Changed' : 'Added') : 'Removed'}`);
+    } else if (old === undefined) {
+      lines.push(`**${label}:** ${formatChangeValue(key, next)}`);
+    } else if (next === undefined) {
+      lines.push(`**${label}:** was ${formatChangeValue(key, old)}`);
+    } else {
+      lines.push(`**${label}:** ${formatChangeValue(key, old)} → ${formatChangeValue(key, next)}`);
+    }
+  }
+
+  return lines;
+}
 
 class AuditLogger {
   constructor() {
@@ -681,6 +785,43 @@ class AuditLogger {
     ]);
 
     await this.sendAuditLog(client, 'channelUpdate', embed, newChannel.guild);
+  }
+
+  // ============================
+  // ROLE AND SERVER SETTINGS
+  // ============================
+
+  async logSettingsChange(client, entry, guild) {
+    const eventName = SETTINGS_ACTIONS[entry.action];
+    if (!eventName || !this.isEventEnabled(guild?.id, eventName)) return;
+
+    const executor = entry.executor
+      || (entry.executorId ? await client.users.fetch(entry.executorId).catch(() => null) : null);
+
+    const embed = this.createBaseEmbed(eventName, executor, guild);
+    if (!embed) return;
+
+    const lines = [];
+
+    if (eventName !== 'guildUpdate') {
+      // A deleted role is gone from the cache, so its name comes from the entry
+      const nameChange = entry.changes?.find(change => change.key === 'name');
+      const roleName = guild.roles.cache.get(entry.targetId)?.name
+        || nameChange?.new || nameChange?.old || entry.target?.name || 'Unknown';
+      lines.push(`**Role:** ${eventName === 'roleDelete' ? roleName : `<@&${entry.targetId}> (${roleName})`}`);
+      lines.push(`**Role ID:** ${entry.targetId}`);
+    }
+
+    lines.push(`**Changed By:** ${executor ? `${formatUserTag(executor)} (${executor.id})` : 'Unknown'}`);
+    if (entry.reason) lines.push(`**Reason:** ${entry.reason}`);
+
+    const changes = describeChanges(entry.changes);
+    if (changes.length) lines.push('', ...changes);
+
+    const description = lines.join('\n');
+    embed.setDescription(description.length > 4096 ? `${description.slice(0, 4093)}...` : description);
+
+    await this.sendAuditLog(client, eventName, embed, guild);
   }
 
   // ============================

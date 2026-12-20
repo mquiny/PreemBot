@@ -30,7 +30,11 @@ module.exports = {
               { name: 'Channel Updated', value: 'channelUpdate' },
               { name: 'Thread Created', value: 'threadCreate' },
               { name: 'Thread Deleted', value: 'threadDelete' },
-              { name: 'Thread Updated', value: 'threadUpdate' }
+              { name: 'Thread Updated', value: 'threadUpdate' },
+              { name: 'Role Created', value: 'roleCreate' },
+              { name: 'Role Deleted', value: 'roleDelete' },
+              { name: 'Role Updated', value: 'roleUpdate' },
+              { name: 'Server Settings Updated', value: 'guildUpdate' }
             )
         )
         .addBooleanOption(option =>
