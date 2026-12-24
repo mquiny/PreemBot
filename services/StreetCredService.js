@@ -10,6 +10,13 @@ const { getGuildChannelId } = require('../utils/guildConfig');
 const CONFIG_CACHE_TTL_MS = 60 * 1000;
 const guildConfigCache = new Map();
 
+// Months in the server stop raising the multiplier after this many.
+const MAX_TENURE_MONTHS = 24;
+
+// A member's messages count towards StreetCred at most once in this window.
+const MESSAGE_COOLDOWN_MS = 60 * 1000;
+const lastCountedAt = new Map();
+
 function sortTiers(a, b) {
   if (a.threshold !== b.threshold) return a.threshold - b.threshold;
   return a.tierKey - b.tierKey;
@@ -352,7 +359,7 @@ function tenureMonths(joinedAt) {
 
 function tenureMultiplier(months, cfgFormula) {
   const formula = resolveFormula(cfgFormula);
-  return formula.baseMultiplier + (months / formula.tenureDivisor);
+  return formula.baseMultiplier + (Math.min(months, MAX_TENURE_MONTHS) / formula.tenureDivisor);
 }
 
 function effectiveScore(messageCount, months, cfgFormula) {
@@ -569,7 +576,7 @@ async function recalculate(userId, guildId, opts = {}, cfg) {
     ]
   );
 
-  return { tier: newTier, score, messages: newMessages, changed, prevTier: rec.tier };
+  return { tier: newTier, score, messages: newMessages, changed, prevTier: rec.tier, prevStatus: rec.status };
 }
 
 async function trackMessage(message) {
@@ -580,6 +587,13 @@ async function trackMessage(message) {
     const userId = author.id;
     const guildId = guild.id;
     const joinedAt = member.joinedAt;
+
+    // Set before the first await, so messages sent together can't both count.
+    const cooldownKey = `${guildId}:${userId}`;
+    const now = Date.now();
+    if (now - (lastCountedAt.get(cooldownKey) || 0) < MESSAGE_COOLDOWN_MS) return null;
+    lastCountedAt.set(cooldownKey, now);
+
     const cfg = await getGuildConfig(guildId);
 
     const result = await recalculate(userId, guildId, {
@@ -607,16 +621,8 @@ async function trackMessage(message) {
       }
     }
 
-    const pool = await getPool();
-    const [rows] = await pool.execute(
-      'SELECT status FROM street_cred WHERE user_id = ? AND guild_id = ?',
-      [userId, guildId]
-    );
-    if (rows.length > 0 && rows[0].status === 'DORMANT') {
-      await pool.execute(
-        'UPDATE street_cred SET status = ? WHERE user_id = ? AND guild_id = ?',
-        ['ACTIVE', userId, guildId]
-      );
+    // recalculate() has already marked them ACTIVE, so go by what they were before.
+    if (result.prevStatus === 'DORMANT') {
       const freshMember = await fetchGuildMemberSafe(guild, userId, {
         timeoutMs: 3000,
         fallback: member,
