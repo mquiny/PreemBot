@@ -15,6 +15,8 @@ const STATS_PATH = path.join(__dirname, '../data/serverStats.json');
 const DAY = 24 * 60 * 60 * 1000;
 const KEEP_ACTIONS = 500;
 const KEEP_MONTHS = 24;
+const TOP_PEOPLE = 10;
+const TOP_DAY_CHANNELS = 5;
 const PERIODS = [['day', 1], ['week', 7], ['month', 30], ['quarter', 91], ['half', 183], ['year', 365]];
 
 function readStats() {
@@ -26,8 +28,63 @@ function readStats() {
   }
 }
 
-/** Active members, messages and busiest channels between two moments. */
-async function between(pool, guild, from, to) {
+const dateOf = time => new Date(time).toISOString().slice(0, 10);
+
+/** Everyone in the server now, or null if Discord won't say. */
+async function currentMembers(guild) {
+  try {
+    return await guild.members.fetch();
+  } catch (err) {
+    logger.warn(`[INSIGHTS] Could not list members for guild ${guild.id}: ${err.message}`);
+    return null;
+  }
+}
+
+/** How many of today's members joined on each date. Leavers aren't counted. */
+function joinsByDate(members) {
+  const joins = new Map();
+  for (const member of members?.values() || []) {
+    if (member.user.bot || !member.joinedTimestamp) continue;
+    const date = dateOf(member.joinedTimestamp);
+    joins.set(date, (joins.get(date) || 0) + 1);
+  }
+  return joins;
+}
+
+/** A user's name by ID, looking each one up only once. */
+function namer(guild, members) {
+  const found = new Map();
+  return async id => {
+    if (!found.has(id)) {
+      const name = members?.get(id)?.displayName
+        || (await guild.client.users.fetch(id).catch(() => null))?.username
+        || 'unknown user';
+      found.set(id, name);
+    }
+    return found.get(id);
+  };
+}
+
+async function people(rows, nameOf) {
+  const out = [];
+  for (const row of rows) out.push({ name: await nameOf(row.user_id), messages: Number(row.messages) });
+  return out;
+}
+
+const channelName = (guild, id) => guild.channels.cache.get(id)?.name || 'deleted channel';
+
+/** The first `most` rows for each date, from rows already sorted busiest first. */
+function topByDate(rows, most) {
+  const byDate = new Map();
+  for (const row of rows) {
+    const list = byDate.get(row.date) || [];
+    if (list.length < most) byDate.set(row.date, [...list, row]);
+  }
+  return byDate;
+}
+
+/** Active members, messages, busiest channels and people between two moments. */
+async function between(pool, guild, from, to, nameOf) {
   const [[totals]] = await pool.execute(
     `SELECT COUNT(DISTINCT user_id) AS users, COUNT(*) AS messages
        FROM message_analytics WHERE guild_id = ? AND created_at >= ? AND created_at < ?`,
@@ -39,11 +96,18 @@ async function between(pool, guild, from, to) {
       GROUP BY channel_id ORDER BY messages DESC LIMIT 10`,
     [guild.id, from, to]
   );
+  const [members] = await pool.execute(
+    `SELECT user_id, COUNT(*) AS messages
+       FROM message_analytics WHERE guild_id = ? AND created_at >= ? AND created_at < ?
+      GROUP BY user_id ORDER BY messages DESC LIMIT ${TOP_PEOPLE}`,
+    [guild.id, from, to]
+  );
   return {
+    people: await people(members, nameOf),
     activeMembers: Number(totals.users),
     messages: Number(totals.messages),
     channels: channels.map(row => ({
-      name: guild.channels.cache.get(row.channel_id)?.name || 'deleted channel',
+      name: channelName(guild, row.channel_id),
       messages: Number(row.messages),
       members: Number(row.users)
     }))
@@ -53,10 +117,13 @@ async function between(pool, guild, from, to) {
 async function activity(guild) {
   const pool = await getPool();
   const now = new Date();
+  const members = await currentMembers(guild);
+  const joins = joinsByDate(members);
+  const nameOf = namer(guild, members);
 
   const periods = {};
   for (const [key, days] of PERIODS) {
-    periods[key] = await between(pool, guild, new Date(now - days * DAY), now);
+    periods[key] = await between(pool, guild, new Date(now - days * DAY), now, nameOf);
   }
 
   // Month by month (UTC), newest first, back to the first message on record.
@@ -76,6 +143,24 @@ async function activity(guild) {
   );
   const byDate = new Map(rows.map(row => [row.date, row]));
 
+  // Who and where, for each day.
+  const [userRows] = await pool.execute(
+    `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS date, user_id, COUNT(*) AS messages
+       FROM message_analytics
+      WHERE guild_id = ? AND created_at >= ?
+      GROUP BY date, user_id ORDER BY messages DESC`,
+    [guild.id, monthStart(KEEP_MONTHS - 1)]
+  );
+  const [channelRows] = await pool.execute(
+    `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS date, channel_id, COUNT(*) AS messages, COUNT(DISTINCT user_id) AS users
+       FROM message_analytics
+      WHERE guild_id = ? AND created_at >= ?
+      GROUP BY date, channel_id ORDER BY messages DESC`,
+    [guild.id, monthStart(KEEP_MONTHS - 1)]
+  );
+  const dayPeople = topByDate(userRows, TOP_PEOPLE);
+  const dayChannels = topByDate(channelRows, TOP_DAY_CHANNELS);
+
   const months = [];
   for (let back = 0; back < KEEP_MONTHS; back++) {
     const from = monthStart(back);
@@ -85,10 +170,27 @@ async function activity(guild) {
     // Every day so far, including ones with nothing in them.
     const days = [];
     for (let day = new Date(from); day < monthStart(back - 1) && day <= now; day = new Date(+day + DAY)) {
-      const found = byDate.get(day.toISOString().slice(0, 10));
-      days.push({ activeMembers: Number(found?.users || 0), messages: Number(found?.messages || 0) });
+      const date = dateOf(day);
+      const found = byDate.get(date);
+      days.push({
+        activeMembers: Number(found?.users || 0),
+        messages: Number(found?.messages || 0),
+        ...(members && { newMembers: joins.get(date) || 0 }),
+        people: await people(dayPeople.get(date) || [], nameOf),
+        channels: (dayChannels.get(date) || []).map(row => ({
+          name: channelName(guild, row.channel_id),
+          messages: Number(row.messages),
+          members: Number(row.users)
+        }))
+      });
     }
-    months.push({ month, ...(await between(pool, guild, from, monthStart(back - 1))), days });
+    months.push({
+      month,
+      ...(await between(pool, guild, from, monthStart(back - 1), nameOf)),
+      // The whole month, including any days before messages were recorded.
+      ...(members && { newMembers: [...joins].reduce((sum, [date, n]) => sum + (date.startsWith(month) ? n : 0), 0) }),
+      days
+    });
   }
 
   return { periods, months, since };
