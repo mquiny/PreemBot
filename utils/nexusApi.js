@@ -184,7 +184,7 @@ function processModFiles(modFiles) {
       domainName: mf.file.mod.game.domainName,
       modId: mf.file.mod.modId
     }));
-  logger.debug(`[processModFiles] Processed ${mods.length} mods: ${JSON.stringify(mods)}`);
+  logger.debug(`[processModFiles] Processed ${mods.length} mods`);
   return mods;
 }
 

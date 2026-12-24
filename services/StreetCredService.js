@@ -591,7 +591,10 @@ async function trackMessage(message) {
     // Set before the first await, so messages sent together can't both count.
     const cooldownKey = `${guildId}:${userId}`;
     const now = Date.now();
-    if (now - (lastCountedAt.get(cooldownKey) || 0) < MESSAGE_COOLDOWN_MS) return null;
+    if (now - (lastCountedAt.get(cooldownKey) || 0) < MESSAGE_COOLDOWN_MS) {
+      logger.debug(`[STREET_CRED] ${author.tag}: not counted, cooldown`);
+      return null;
+    }
     lastCountedAt.set(cooldownKey, now);
 
     const cfg = await getGuildConfig(guildId);
@@ -601,6 +604,9 @@ async function trackMessage(message) {
       lastMessageAt: new Date(),
       joinedAt,
     }, cfg);
+
+    logger.debug(`[STREET_CRED] ${author.tag}: counted (messages: ${result.messages}, score: ${result.score.toFixed(2)}, level: ${result.tier})`);
+    if (result.changed) logger.debug(`[STREET_CRED] ${author.tag}: level changed ${result.prevTier} → ${result.tier}`);
 
     if (result.changed || result.prevTier === 0) {
       const freshMember = await fetchGuildMemberSafe(guild, userId, {
@@ -629,6 +635,7 @@ async function trackMessage(message) {
         logLabel: 'trackMessage.reactivateFetch',
       });
       await applyTierRole(freshMember, result.tier, cfg);
+      logger.debug(`[STREET_CRED] ${author.tag}: role for level ${result.tier} restored after being dormant`);
       logger.info(`[STREET_CRED] ${author.tag} reactivated from DORMANT`);
     }
 

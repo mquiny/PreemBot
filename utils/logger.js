@@ -31,7 +31,8 @@ function formatValue(value) {
 }
 
 const logger = createLogger({
-  level: process.env.LOG_LEVEL || 'info',
+  // Debug lines show on the Debug tab of the Admin Panel's console.
+  level: process.env.LOG_LEVEL || 'debug',
   format: format.combine(
     format.errors({ stack: true }),
     format.splat(),
@@ -61,6 +62,7 @@ const logger = createLogger({
   transports: [
     new transports.Console(),
     new transports.File({ 
+      level: 'info',
       filename: 'ncrbot.log',
       maxsize: 5242880,  // 5MB per file
       maxFiles: 3        // Keep 3 rotated files (ncrbot.log, ncrbot1.log, ncrbot2.log)
